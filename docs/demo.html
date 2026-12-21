@@ -47,24 +47,38 @@ $('ex').onclick=()=>{$('a').value=A;$('b').value=B};
 $('ex').onclick();
 // The Python engine runs in a Web Worker so the page never freezes while it loads.
 const workerSrc=`
-let py=null;
-async function boot(base){
-  importScripts('https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js');
-  py=await loadPyodide();
-  py.FS.mkdir('/app');py.FS.mkdir('/app/changelens');
+let py=null,ready=false;
+async function fetchPy(url){
+  let r=null;
+  for(let i=0;i<3;i++){
+    try{r=await fetch(url+(i?'?retry='+i:''),{cache:'no-store'});}catch(err){r=null;}
+    if(r&&r.ok)return r;
+    await new Promise(s=>setTimeout(s,700*i+700));
+  }
+  return r;
+}
+async function install(base){
+  try{py.FS.mkdir('/app')}catch(err){}
+  try{py.FS.mkdir('/app/changelens')}catch(err){}
   for(const f of ['__init__','compare','rules','extract','report']){
-    const r=await fetch(base+'py/changelens/'+f+'.py');
-    if(!r.ok)throw new Error('file '+f+'.py failed to load (HTTP '+r.status+')');
+    const r=await fetchPy(base+'py/changelens/'+f+'.py');
+    if(!r||!r.ok)throw new Error('file '+f+'.py failed to load (HTTP '+(r?r.status:'network error')+')');
     const t=await r.text();
     if(t.trimStart().startsWith('<'))throw new Error('file '+f+'.py came back as a web page, not Python');
     py.FS.writeFile('/app/changelens/'+f+'.py',t);
   }
   py.runPython("import sys; sys.path.insert(0,'/app')");
+  ready=true;
+}
+async function boot(base){
+  importScripts('https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js');
+  py=await loadPyodide();
+  await install(base);
 }
 onmessage=async e=>{
   try{
     if(e.data.type==='run'){
-      if(!py){postMessage({type:'status',text:'First run: downloading the Python engine (about 10 MB, once; your browser keeps it after). Everything runs on your device - your text is never uploaded.'});await boot(e.data.base);}
+      if(!ready){postMessage({type:'status',text:'First run: downloading the Python engine (about 10 MB, once; your browser keeps it after). Everything runs on your device - your text is never uploaded.'});if(py)await install(e.data.base);else await boot(e.data.base);}
       postMessage({type:'status',text:'Comparing...'});
       py.FS.writeFile('/tmp/a.txt',e.data.a);py.FS.writeFile('/tmp/b.txt',e.data.b);
       py.globals.set('imp',e.data.imp);
